@@ -34,4 +34,4 @@ foreach ($asset in @('style.css', 'common.js', 'desktop.js', 'icon-192.png')) {
 Copy-Item -LiteralPath (Join-Path $root 'sdk/thodhub.js') -Destination $ui.FullName
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'NOTICE') -Destination $stage
 & $packageScript -PackageDirectory $stage -Repository 'ThodProd/ThodDrop' -OutputDirectory $OutputDirectory `
-    -Notes 'Уведомления Windows теперь приходят от ThodDrop. Нажатие на уведомление открывает программу в ThodHUB и подсвечивает полученное сообщение.'
+    -Notes 'Исправлено переключение вкладок: подсветка сообщения срабатывает только при нажатии на уведомление. Уведомления Windows приходят от ThodDrop.'

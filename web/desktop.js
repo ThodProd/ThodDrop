@@ -636,11 +636,11 @@ function highlightItem(id, attempt = 0) {
   highlightTimer = setTimeout(() => row.classList.remove('highlight'), 4500);
 }
 async function highlightNotification() {
-  if (tab !== 'transfers') switchTab('transfers');
-  try { await loadInbox(); } catch (error) { failure(error); return; }
   let pending;
   try { pending = await call('notification'); } catch { return; }
   if (!pending?.id) return;
+  if (tab !== 'transfers') switchTab('transfers');
+  try { await loadInbox(); } catch (error) { failure(error); return; }
   highlightItem(pending.id);
 }
 $('more').onclick = async () => {
