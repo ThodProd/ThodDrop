@@ -1,6 +1,6 @@
 [package]
 name = "thoddrop"
-version = "2.0.10"
+version = "2.0.11"
 edition = "2024"
 license-file = "LICENSE"
 
@@ -35,9 +35,8 @@ web-push-native = { version = "0.5", default-features = false, features = ["vapi
 zip = { version = "4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_System_Com"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Graphics_Imaging", "Win32_System_Com"] }
 winreg = "0.55"
-winrt-notification = "0.5"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Console"] }
 
 [target.'cfg(windows)'.build-dependencies]

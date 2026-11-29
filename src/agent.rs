@@ -29,6 +29,9 @@ fn sleep() -> Duration {
 
 pub async fn run(root: PathBuf) -> Result<()> {
     let runtime = root.join("runtime");
+    if let Err(error) = win::register_app(&root) {
+        eprintln!("Регистрация уведомлений: {error}");
+    }
     let Some(lock) = lock_server(&root)? else {
         return Ok(());
     };
@@ -435,8 +438,10 @@ async fn sync(app: App, upstream: Upstream) {
     });
     loop {
         match sync_inbox(&app, &upstream, &client).await {
-            Ok(count) if count != 0 => {
-                let _ = app.notifications.try_send(count);
+            Ok(notifications) if !notifications.is_empty() => {
+                for notification in notifications {
+                    let _ = app.notifications.try_send(notification);
+                }
             }
             Ok(_) => {}
             Err(err) => eprintln!("Приём с ведущего компьютера: {err}"),
@@ -466,7 +471,11 @@ async fn sync_name(app: &App, upstream: &Upstream, client: &reqwest::Client, nam
     }
 }
 
-async fn sync_inbox(app: &App, upstream: &Upstream, client: &reqwest::Client) -> Result<usize> {
+async fn sync_inbox(
+    app: &App,
+    upstream: &Upstream,
+    client: &reqwest::Client,
+) -> Result<Vec<win::Notification>> {
     use reqwest::Method;
     let response = net::peer_request(client, upstream, Method::GET, "/api/pending")
         .send()
@@ -474,7 +483,7 @@ async fn sync_inbox(app: &App, upstream: &Upstream, client: &reqwest::Client) ->
         .error_for_status()?;
     let page: Pending = response.json().await?;
     let mut receipts = Vec::new();
-    let mut count = 0;
+    let mut notifications = Vec::new();
     for item in page.items {
         anyhow::ensure!(
             item.recipient == upstream.device || item.relay_to == Some(upstream.device),
@@ -482,9 +491,9 @@ async fn sync_inbox(app: &App, upstream: &Upstream, client: &reqwest::Client) ->
         );
         let id = item.id;
         match receive(app, upstream, client, item).await {
-            Ok(added) => {
-                if added {
-                    count += 1;
+            Ok(notification) => {
+                if let Some(notification) = notification {
+                    notifications.push(notification);
                 }
                 receipts.push(id);
             }
@@ -498,7 +507,7 @@ async fn sync_inbox(app: &App, upstream: &Upstream, client: &reqwest::Client) ->
             .await?
             .error_for_status()?;
     }
-    Ok(count)
+    Ok(notifications)
 }
 
 async fn receive(
@@ -506,18 +515,18 @@ async fn receive(
     upstream: &Upstream,
     client: &reqwest::Client,
     mut item: Item,
-) -> Result<bool> {
+) -> Result<Option<win::Notification>> {
     let for_pc = item.recipient == upstream.device;
     {
         let db = app.db.lock().unwrap();
         if db.local_items.contains_key(&item.id) || db.items.contains_key(&item.id) {
-            return Ok(false);
+            return Ok(None);
         }
     }
     let temp = if let Some(text) = &item.text {
         if !for_pc {
             server::accept_relay(app, item, None)?;
-            return Ok(false);
+            return Ok(None);
         }
         model::stage_text(&app.root, text)?
     } else {
@@ -554,9 +563,10 @@ async fn receive(
     };
     if !for_pc {
         server::accept_relay(app, item, Some(&temp))?;
-        return Ok(false);
+        return Ok(None);
     }
     item.relay_to = None;
+    let notification = win::Notification::from_item(&item);
     let mut db = app.db.lock().unwrap();
     let mut local = db.local_items.clone();
     let path = app.save_inbox_file(&mut db, &mut item, &temp)?;
@@ -565,7 +575,7 @@ async fn receive(
         let _ = std::fs::remove_file(path);
         return Err(error);
     }
-    Ok(true)
+    Ok(Some(notification))
 }
 
 pub async fn try_endpoint(root: &std::path::Path, client: &reqwest::Client) -> Option<Endpoint> {

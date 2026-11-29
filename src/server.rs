@@ -52,7 +52,7 @@ pub struct Server {
     pub uploads: Semaphore,
     pub archives: Semaphore,
     pub restart: std::sync::atomic::AtomicBool,
-    pub notifications: tokio::sync::mpsc::Sender<usize>,
+    pub notifications: tokio::sync::mpsc::Sender<win::Notification>,
     pub push: Option<crate::push::Push>,
 }
 
@@ -1251,15 +1251,21 @@ fn store(
     }
     result?;
     if let Some(push) = &app.push {
-        for id in committed {
-            let item = &db.items[&id];
+        for id in &committed {
+            let item = &db.items[id];
             if item.relay_to.is_none() {
                 push.notify(item);
             }
         }
     }
-    if to.contains(&db.config.host) {
-        let _ = app.notifications.try_send(1);
+    let host = db.config.host;
+    for id in &committed {
+        let item = &db.items[id];
+        if item.recipient == host {
+            let _ = app
+                .notifications
+                .try_send(win::Notification::from_item(item));
+        }
     }
     Ok(to.len())
 }

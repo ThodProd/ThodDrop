@@ -99,6 +99,8 @@ details p{margin-top:9px}
 #settings-status.error{color:var(--red)}
 .pairing-actions{margin-bottom:12px}
 .item{padding:7px 0;min-width:0}
+.item.highlight{border-radius:8px;animation:thoddrop-highlight 4.5s ease-out}
+@keyframes thoddrop-highlight{0%,15%{background:var(--selected);outline:2px solid var(--accent);outline-offset:-1px}65%{background:var(--selected);outline:2px solid var(--accent);outline-offset:-1px}100%{background:transparent;outline:2px solid transparent;outline-offset:-1px}}
 .file-item{display:grid;grid-template-columns:38px minmax(0,1fr) auto;align-items:center;gap:8px}
 .text-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px}
 .item-title{min-width:0;overflow-wrap:anywhere}

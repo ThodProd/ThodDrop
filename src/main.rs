@@ -30,6 +30,12 @@ async fn run() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("--notification-open")) {
+        let root = PathBuf::from(args.next().context("Не указан каталог данных.")?);
+        let hub = PathBuf::from(args.next().context("Не указан ThodHUB.")?);
+        let uri = args.next().context("Не указана ссылка уведомления.")?;
+        return win::notification_open(&root, &hub, &uri.to_string_lossy());
+    }
     let root = match args.next().as_deref() {
         Some(flag) if flag == "--data" => {
             PathBuf::from(args.next().context("Укажите каталог данных.")?)
@@ -49,6 +55,7 @@ async fn run() -> Result<()> {
             win::autostart(&root, false)
         }
         Some("--register") => {
+            win::register_app(&root)?;
             let config: model::Config = model::read(&root.join("network-v2.json"))?;
             win::autostart(&root, config.autostart)
         }
@@ -102,6 +109,9 @@ async fn dispatch(
     params: &Value,
     start: bool,
 ) -> Result<Value> {
+    if method == "notification" {
+        return Ok(win::take_notification(root));
+    }
     if method == "serverAutostart" {
         if !params.is_null() {
             let enabled = params["enabled"]

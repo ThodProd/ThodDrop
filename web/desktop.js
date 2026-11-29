@@ -621,6 +621,28 @@ async function loadInbox(offset = 0) {
   inboxNext = page.next;
   renderInbox();
 }
+let highlightTimer;
+function highlightItem(id, attempt = 0) {
+  const row = [...$('items').querySelectorAll('.item')].find(node => node.dataset.id === id);
+  if (!row) {
+    if (attempt < 5) setTimeout(() => highlightItem(id, attempt + 1), 700);
+    return;
+  }
+  row.scrollIntoView({block:'center', behavior:'smooth'});
+  clearTimeout(highlightTimer);
+  row.classList.remove('highlight');
+  void row.offsetWidth;
+  row.classList.add('highlight');
+  highlightTimer = setTimeout(() => row.classList.remove('highlight'), 4500);
+}
+async function highlightNotification() {
+  let pending;
+  try { pending = await call('notification'); } catch { return; }
+  if (!pending?.id) return;
+  if (tab !== 'transfers') switchTab('transfers');
+  try { await loadInbox(); } catch (error) { failure(error); return; }
+  highlightItem(pending.id);
+}
 $('more').onclick = async () => {
   if (loading) return;
   loading = true;
@@ -661,6 +683,7 @@ async function refresh(force = false) {
     }
     acceptStatus(next, force);
     if (tab === 'transfers') await loadInbox();
+    await highlightNotification();
   } catch (error) {
     if (force) failure(error);
   } finally { loading = false; }

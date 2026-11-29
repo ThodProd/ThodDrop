@@ -86,6 +86,153 @@ pub fn data_dir() -> PathBuf {
         .join("thoddrop")
 }
 
+pub const APP_ID: &str = "ThodProd.ThodDrop";
+pub const PROTOCOL: &str = "thoddrop";
+
+#[derive(Clone, Debug)]
+pub struct Notification {
+    pub id: uuid::Uuid,
+    pub sender: String,
+    pub name: String,
+    pub text: Option<String>,
+}
+
+impl Notification {
+    pub fn from_item(item: &crate::model::Item) -> Self {
+        Self {
+            id: item.id,
+            sender: item.sender.clone(),
+            name: item.name.clone(),
+            text: item.text.clone(),
+        }
+    }
+
+    fn summary(&self) -> String {
+        if let Some(text) = &self.text {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut short = line.chars().take(120).collect::<String>();
+            if line.chars().count() > 120 {
+                short.push('…');
+            }
+            if short.is_empty() {
+                "Текст".into()
+            } else {
+                short
+            }
+        } else if self.name.is_empty() {
+            "Файл".into()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Registers the app identity and the `thoddrop://` protocol used by toast clicks.
+#[cfg(windows)]
+pub fn register_app(root: &Path) -> Result<()> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let exe = std::env::current_exe()?;
+    let runtime = root.join("runtime");
+    std::fs::create_dir_all(&runtime)?;
+    let icon = runtime.join("thoddrop-icon.png");
+    if !icon.is_file() {
+        std::fs::write(&icon, include_bytes!("../web/icon-192.png"))?;
+    }
+    let stored = runtime.join("hub-path.txt");
+    let hub = std::env::var_os("THODHUB_LAUNCHER")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    if let Some(path) = &hub {
+        let _ = std::fs::write(&stored, path.to_string_lossy().as_bytes());
+    }
+    let hub = hub
+        .or_else(|| {
+            std::fs::read_to_string(&stored)
+                .ok()
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+        })
+        .or_else(|| {
+            let candidate = exe.ancestors().nth(4)?.join("ThodHUB.exe");
+            candidate.is_file().then_some(candidate)
+        });
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (app, _) = hkcu.create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
+    app.set_value("DisplayName", &"ThodDrop")?;
+    app.set_value("IconUri", &icon.to_string_lossy().to_string())?;
+    app.set_value("ShowInSettings", &1u32)?;
+    let (protocol, _) = hkcu.create_subkey(format!(r"Software\Classes\{PROTOCOL}"))?;
+    protocol.set_value("", &"URL:ThodDrop protocol")?;
+    protocol.set_value("URL Protocol", &"")?;
+    let (command, _) =
+        hkcu.create_subkey(format!(r"Software\Classes\{PROTOCOL}\shell\open\command"))?;
+    let hub = hub
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default();
+    command.set_value(
+        "",
+        &format!(
+            "\"{}\" --notification-open \"{}\" \"{}\" \"%1\"",
+            exe.display(),
+            root.display(),
+            hub
+        ),
+    )?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn register_app(_root: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Handles `thoddrop://inbox/<id>`: remembers the message and brings the Hub forward.
+pub fn notification_open(root: &Path, hub: &Path, uri: &str) -> Result<()> {
+    if let Some(id) = notification_id(uri) {
+        let runtime = root.join("runtime");
+        std::fs::create_dir_all(&runtime)?;
+        crate::model::write(
+            &runtime.join("notification.json"),
+            &serde_json::json!({"id": id.to_string(), "time": crate::model::instant()}),
+        )?;
+    }
+    let launcher = if hub.is_file() {
+        hub.to_path_buf()
+    } else {
+        std::fs::read_to_string(root.join("runtime").join("hub-path.txt"))
+            .ok()
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+            .or_else(|| {
+                std::env::var_os("THODHUB_LAUNCHER")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_file())
+            })
+            .context("Не найден ThodHUB для открытия уведомления.")?
+    };
+    Command::new(launcher)
+        .arg("--launch")
+        .arg("thoddrop")
+        .spawn()
+        .context("Не удалось открыть ThodHUB.")?;
+    Ok(())
+}
+
+fn notification_id(uri: &str) -> Option<uuid::Uuid> {
+    let rest = uri.strip_prefix("thoddrop://inbox/")?;
+    rest.split(['/', '?', '#']).next()?.parse().ok()
+}
+
+/// Reads and clears the message highlighted by the last notification click.
+pub fn take_notification(root: &Path) -> serde_json::Value {
+    let path = root.join("runtime").join("notification.json");
+    let value = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let _ = std::fs::remove_file(&path);
+    value.unwrap_or(serde_json::Value::Null)
+}
+
 #[cfg(windows)]
 pub fn autostart(root: &Path, enabled: bool) -> Result<()> {
     use winreg::{
@@ -174,32 +321,76 @@ pub fn spawn_daemon(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub async fn notifications(mut receiver: tokio::sync::mpsc::Receiver<usize>) {
-    while let Some(mut count) = receiver.recv().await {
+pub async fn notifications(mut receiver: tokio::sync::mpsc::Receiver<Notification>) {
+    while let Some(mut latest) = receiver.recv().await {
+        let mut count = 1usize;
         tokio::time::sleep(std::time::Duration::from_millis(900)).await;
         while let Ok(next) = receiver.try_recv() {
-            count += next;
+            count += 1;
+            latest = next;
         }
-        let _ = tokio::task::spawn_blocking(move || notify(count)).await;
+        let _ = tokio::task::spawn_blocking(move || notify(latest, count)).await;
     }
 }
 
-fn notify(count: usize) {
+fn notify(notification: Notification, count: usize) {
     #[cfg(windows)]
     {
-        use winrt_notification::Toast;
-        let result = Toast::new(Toast::POWERSHELL_APP_ID)
-            .title("ThodDrop")
-            .text1(&if count == 1 {
-                "Новая передача".into()
-            } else {
-                format!("Новые передачи · {count}")
-            })
-            .show();
+        use windows::{
+            Data::Xml::Dom::XmlDocument,
+            UI::Notifications::{ToastNotification, ToastNotificationManager},
+            core::HSTRING,
+        };
+        let title = if count == 1 {
+            notification.sender.clone()
+        } else {
+            "Новые передачи".to_string()
+        };
+        let body = if count == 1 {
+            notification.summary()
+        } else {
+            format!(
+                "{count} новых передач. Последняя — {}",
+                notification.summary()
+            )
+        };
+        let launch = format!("{}://inbox/{}", PROTOCOL, notification.id);
+        let xml = format!(
+            "<toast activationType=\"protocol\" launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+            escape_xml(&launch),
+            escape_xml(&title),
+            escape_xml(&body)
+        );
+        let result = (|| -> windows::core::Result<()> {
+            let document = XmlDocument::new()?;
+            document.LoadXml(&HSTRING::from(xml))?;
+            let toast = ToastNotification::CreateToastNotification(&document)?;
+            let notifier =
+                ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?;
+            notifier.Show(&toast)
+        })();
         if let Err(error) = result {
             eprintln!("Уведомление Windows: {error}");
         }
     }
+    #[cfg(not(windows))]
+    {
+        let _ = (notification, count);
+    }
+}
+
+fn escape_xml(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| match character {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            '"' => "&quot;".to_string(),
+            '\'' => "&apos;".to_string(),
+            character => character.to_string(),
+        })
+        .collect()
 }
 
 pub fn reveal(path: &Path) -> Result<()> {
